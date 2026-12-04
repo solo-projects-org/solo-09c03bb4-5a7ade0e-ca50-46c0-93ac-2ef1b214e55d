@@ -18,18 +18,37 @@
     next: document.getElementById("next-page"),
     previewSolid: document.getElementById("preview-solid"),
     showWords: document.getElementById("show-words"),
+    showGrid: document.getElementById("show-grid"),
     rectList: document.getElementById("rect-list"),
     exportBtn: document.getElementById("export-btn"),
     jobList: document.getElementById("job-list"),
+    gridForm: document.getElementById("grid-form"),
+    gridFile: document.getElementById("grid-file"),
+    gridUploadBtn: document.getElementById("grid-upload-btn"),
+    gridStatus: document.getElementById("grid-status"),
+    gridError: document.getElementById("grid-error"),
+    gridSummary: document.getElementById("grid-summary"),
+    gridClearBtn: document.getElementById("grid-clear-btn"),
+    gridBanner: document.getElementById("grid-banner"),
+    ledgerPanel: document.getElementById("ledger-panel"),
+    crossWordList: document.getElementById("cross-word-list"),
+    ledgerHead: document.getElementById("ledger-rows-head"),
+    ledgerBody: document.getElementById("ledger-rows-body"),
+    ledgerExportBtn: document.getElementById("ledger-export-btn"),
+    ledgerDirectLink: document.getElementById("ledger-direct-link"),
+    ledgerJobList: document.getElementById("ledger-job-list"),
   };
 
   const state = {
-    pageNo: pages[0],
+    pageNo: (window.INITIAL_PAGE && pages.indexOf(window.INITIAL_PAGE) >= 0)
+      ? window.INITIAL_PAGE
+      : pages[0],
     page: null,            // server page state
     drawing: false,
     start: null,           // pixel coords where the drag started
     draft: null,           // in-progress rect in pixel coords
     pollTimer: null,
+    ledgerPollTimer: null,
   };
 
   const api = {
@@ -53,6 +72,21 @@
     createExport() {
       return this.get(`/api/documents/${docId}/exports`, { method: "POST" });
     },
+    uploadGrid(n, file) {
+      const fd = new FormData();
+      fd.append("grid_csv", file);
+      return this.get(`/api/documents/${docId}/pages/${n}/grid`, {
+        method: "POST",
+        body: fd,
+      });
+    },
+    deleteGrid(n) {
+      return this.get(`/api/documents/${docId}/pages/${n}/grid`, { method: "DELETE" });
+    },
+    ledgerJobs() { return this.get(`/api/documents/${docId}/ledger-jobs`); },
+    createLedgerExport() {
+      return this.get(`/api/documents/${docId}/ledger-exports`, { method: "POST" });
+    },
   };
 
   // --- coordinate mapping ------------------------------------------------
@@ -75,7 +109,7 @@
   // --- rendering ----------------------------------------------------------
   function clearOverlay() { el.overlay.innerHTML = ""; }
 
-  function addBox(rect, cls, title, dataId) {
+  function addBox(rect, cls, title, dataId, label) {
     const div = document.createElement("div");
     div.className = "box " + cls;
     div.style.left = px(rect.x0);
@@ -84,6 +118,12 @@
     div.style.height = px(rect.y1 - rect.y0);
     if (title) div.title = title;
     if (dataId) div.dataset.id = dataId;
+    if (label) {
+      const tag = document.createElement("span");
+      tag.className = "box-label";
+      tag.textContent = label;
+      div.appendChild(tag);
+    }
     el.overlay.appendChild(div);
     return div;
   }
@@ -93,14 +133,44 @@
     const page = state.page;
     if (!page) return;
     const solid = el.previewSolid.checked;
+    const grid = page.grid || null;
+    const ambiguousIds = new Set((grid ? grid.ambiguous_words : []).map((w) => w.word_id));
+    const assignedCell = new Map();
+    if (grid) {
+      for (const [wordId, cellId] of Object.entries(grid.assignment)) {
+        assignedCell.set(wordId, cellId);
+      }
+    }
+    const cellById = new Map((grid ? grid.cells : []).map((c) => [c.id, c]));
 
     if (el.showWords.checked) {
       const covered = new Set(page.covered_word_ids);
       for (const w of page.words) {
+        let cls = "word-box";
+        let title = `${w.id}: ${w.text}`;
+        if (covered.has(w.id)) cls += " covered";
+        if (ambiguousIds.has(w.id)) {
+          cls += " cross-word";
+          const amb = grid.ambiguous_words.find((a) => a.word_id === w.id);
+          title = `跨格词「${w.text}」与 ${amb.columns.join(" / ")} 等 ${amb.cell_ids.length} 格正面积重叠，暂不归格`;
+        } else if (assignedCell.has(w.id)) {
+          cls += " grid-word";
+          const cell = cellById.get(assignedCell.get(w.id));
+          if (cell) title += ` → 归入列「${cell.column}」行 ${cell.row_start}${cell.row_end > cell.row_start ? "–" + cell.row_end : ""}`;
+        }
+        addBox(w.rect, cls, title);
+      }
+    }
+
+    if (grid && el.showGrid.checked) {
+      for (const c of grid.cells) {
+        const label = `${c.column} [${c.row_start}${c.row_end > c.row_start ? "–" + c.row_end : ""}]`;
         addBox(
-          w.rect,
-          covered.has(w.id) ? "word-box covered" : "word-box",
-          `${w.id}: ${w.text}`,
+          c.rect,
+          c.merged ? "grid-cell merged" : "grid-cell",
+          `格 ${c.id}：列「${c.column}」，行 ${c.row_start}${c.row_end > c.row_start ? "–" + c.row_end : ""}，值「${c.text}」`,
+          c.id,
+          label,
         );
       }
     }
@@ -115,6 +185,7 @@
 
     if (state.draft) addBox(state.draft, "draft", "正在绘制");
     renderRectList();
+    renderGridPanel(page);
   }
 
   function renderRectList() {
@@ -155,8 +226,208 @@
   }
 
   function escapeHtml(s) {
-    return s.replace(/[&<>"']/g, (c) =>
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  // --- grid table panel ---------------------------------------------------
+  function renderGridPanel(page) {
+    const grid = page.grid;
+    // Sidebar status / summary always reflects the active grid.
+    if (!grid) {
+      el.gridStatus.innerHTML = '<span class="hint">本页尚未上传格表。上传后即可核查词框归属并下载整册台账 CSV。</span>';
+      el.gridSummary.innerHTML = "";
+      el.gridClearBtn.hidden = true;
+      el.ledgerPanel.hidden = true;
+      el.ledgerDirectLink.href = `/api/documents/${docId}/ledger.csv`;
+      return;
+    }
+
+    const when = grid.source_name ? escapeHtml(grid.source_name) : "格表";
+    el.gridStatus.innerHTML =
+      `<div class="grid-active">当前格表：<b title="${when}">${when}</b>` +
+      ` · ${grid.cell_count} 格 · 覆盖 ${grid.covered_rows.length} 行</div>`;
+    el.gridClearBtn.hidden = false;
+    el.gridError.textContent = "";
+
+    const chips = [
+      ["格", grid.cell_count],
+      ["覆盖行", grid.covered_rows.length],
+      ["可收录行", grid.included_rows.length],
+      ["跨格词", grid.cross_word_count],
+      ["未入格词", grid.unassigned_word_ids.length],
+    ];
+    el.gridSummary.innerHTML = chips
+      .map(([k, v]) => `<span class="chip ${k === "跨格词" && v ? "bad" : k === "可收录行" ? "ok" : ""}">${k} <b>${v}</b></span>`)
+      .join("");
+
+    el.ledgerPanel.hidden = false;
+
+    // Cross-cell words list.
+    if (grid.ambiguous_words.length) {
+      el.crossWordList.innerHTML =
+        `<h3>跨格词（${grid.ambiguous_words.length}，先不归格）</h3>` +
+        grid.ambiguous_words.map((a) => {
+          const cols = a.columns.map((c) => `<code>${escapeHtml(c)}</code>`).join("、");
+          return `<div class="cross-row">
+            <span class="cross-word-text">${escapeHtml(a.text)}</span>
+            <span class="hint">与 ${cols} 的 ${a.cell_ids.length} 个格正面积重叠；波及行 ${a.rows.join(", ")}</span>
+          </div>`;
+        }).join("");
+    } else {
+      el.crossWordList.innerHTML = '<p class="hint">没有跨格词：所有与格框相交的 OCR 词都只落入唯一一格。</p>';
+    }
+
+    // Rows table: one row per covered ledger row; columns are this page's
+    // grid columns in first-seen order.
+    const columns = [];
+    const seenCols = new Set();
+    for (const c of grid.cells) {
+      const key = c.column;
+      if (!seenCols.has(key)) { seenCols.add(key); columns.push(c.column); }
+    }
+    el.ledgerHead.innerHTML =
+      "<tr><th>原行号</th><th>核查</th>" +
+      columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("") + "</tr>";
+
+    const cellAt = (row, col) => grid.cells.find(
+      (c) => c.column === col && c.row_start <= row && row <= c.row_end,
+    );
+
+    el.ledgerBody.innerHTML = grid.row_status.map((rs) => {
+      const cls = rs.included ? "ledger-row included" : "ledger-row excluded";
+      const badge = rs.included
+        ? '<span class="badge ok">收录</span>'
+        : `<span class="badge skip">排除</span>`;
+      let reason = "";
+      if (!rs.included) {
+        const words = rs.cross_word_ids
+          .map((id) => (grid.ambiguous_words.find((a) => a.word_id === id) || {}).text || id)
+          .map(escapeHtml)
+          .join("、");
+        reason = `<div class="row-reason">受跨格词影响：${words}</div>`;
+      }
+      const cells = columns.map((col) => {
+        const c = cellAt(rs.row, col);
+        if (!c) return '<td class="cell-empty"></td>';
+        const merged = c.row_end > c.row_start ? ' class="cell-merged"' : "";
+        return `<td${merged} title="${c.row_start !== c.row_end ? `合并格覆盖行 ${c.row_start}–${c.row_end}，值填入每一行` : ""}">${escapeHtml(c.text)}</td>`;
+      }).join("");
+      return `<tr class="${cls}"><td class="row-num">${rs.row}</td><td>${badge}${reason}</td>${cells}</tr>`;
+    }).join("");
+
+    el.ledgerDirectLink.href = `/api/documents/${docId}/ledger.csv`;
+  }
+
+  async function uploadGrid(file) {
+    el.gridError.textContent = "";
+    el.gridUploadBtn.disabled = true;
+    el.gridUploadBtn.textContent = "上传中…";
+    try {
+      const data = await api.uploadGrid(state.pageNo, file);
+      state.page = data;
+      el.gridFile.value = "";
+      render();
+      showBanner(`格表已上传并生效：${data.grid ? data.grid.cell_count : 0} 个格；换表只影响本页，其他页格表不变。`, "ok");
+      refreshLedgerJobs().catch(() => {});
+    } catch (e) {
+      el.gridError.textContent = "格表上传被退回，本页继续沿用上一份格表：" + e.message;
+      showBanner("格表上传被退回，已保留上一份格表：" + e.message, "error");
+    } finally {
+      el.gridUploadBtn.disabled = false;
+      el.gridUploadBtn.textContent = "上传 / 换表";
+    }
+  }
+
+  function showBanner(message, kind) {
+    el.gridBanner.textContent = message;
+    el.gridBanner.className = "grid-banner " + (kind === "ok" ? "ok" : "error");
+    el.gridBanner.hidden = false;
+    clearTimeout(showBanner._t);
+    showBanner._t = setTimeout(() => { el.gridBanner.hidden = true; }, 8000);
+  }
+
+  el.gridForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const file = el.gridFile.files && el.gridFile.files[0];
+    if (!file) {
+      el.gridError.textContent = "请先选择格表 CSV 文件。";
+      return;
+    }
+    uploadGrid(file);
+  });
+
+  el.gridClearBtn.addEventListener("click", async () => {
+    if (!confirm("清除本页当前格表？其他页的格表不受影响。")) return;
+    try {
+      state.page = await api.deleteGrid(state.pageNo);
+      render();
+    } catch (e) {
+      alert("清除格表失败：" + e.message);
+    }
+  });
+
+  el.showGrid.addEventListener("change", render);
+
+  // --- ledger CSV jobs ------------------------------------------------------
+  function ledgerJobBadge(job) {
+    const map = { pending: "等待中", running: "生成中…", done: "完成", error: "失败" };
+    return map[job.status] || job.status;
+  }
+
+  async function refreshLedgerJobs() {
+    const data = await api.ledgerJobs();
+    el.ledgerJobList.innerHTML = "";
+    if (!data.jobs.length) {
+      el.ledgerJobList.innerHTML = '<p class="hint">尚无台账导出任务。</p>';
+    }
+    for (const job of data.jobs) {
+      const row = document.createElement("div");
+      row.className = "job-row " + job.status;
+      const t = new Date(job.created_at * 1000).toLocaleTimeString();
+      let html = `<div><b>${ledgerJobBadge(job)}</b> <span class="hint">${t}</span></div>`;
+      if (job.status === "error") html += `<div class="job-error">${escapeHtml(job.error || "")}</div>`;
+      if (job.status === "done") {
+        html += `<a class="button small" href="/api/documents/${docId}/ledger-jobs/${job.id}/download">下载台账 CSV</a>`;
+      }
+      if (job.snapshot_summary) {
+        const s = job.snapshot_summary;
+        html += `<div class="hint">发起时快照：${s.grid_page_total} 页有格表，` +
+          `${s.cell_total} 格，覆盖 ${s.covered_row_total} 行，收录 ${s.included_row_total} 行，` +
+          `跨格词 ${s.cross_word_total} 个</div>`;
+      }
+      row.innerHTML = html;
+      el.ledgerJobList.appendChild(row);
+    }
+    const active = data.jobs.some((j) => j.status === "pending" || j.status === "running");
+    el.ledgerExportBtn.disabled = active;
+    el.ledgerExportBtn.textContent = active ? "台账生成中…" : "生成并下载整册台账 CSV";
+    if (active && !state.ledgerPollTimer) {
+      state.ledgerPollTimer = setInterval(async () => {
+        await refreshLedgerJobs().catch(() => {});
+        if (!document.querySelector("#ledger-job-list .job-row.running, #ledger-job-list .job-row.pending")) {
+          clearInterval(state.ledgerPollTimer);
+          state.ledgerPollTimer = null;
+        }
+      }, 700);
+    }
+  }
+
+  el.ledgerExportBtn.addEventListener("click", async () => {
+    try {
+      await api.createLedgerExport();
+      await refreshLedgerJobs();
+    } catch (e) {
+      alert("台账导出启动失败：" + e.message);
+    }
+  });
+
+  // Surface query-param feedback from the no-JS form-post route.
+  if (window.GRID_ERROR) {
+    el.gridError.textContent = "格表上传被退回，本页继续沿用上一份格表：" + window.GRID_ERROR;
+    showBanner(window.GRID_ERROR, "error");
+  } else if (window.GRID_OK) {
+    showBanner("格表上传成功，已生效。", "ok");
   }
 
   // --- server actions -----------------------------------------------------
@@ -299,4 +570,5 @@
   // --- boot ---------------------------------------------------------------
   loadPage(state.pageNo).catch((e) => alert("页面加载失败：" + e.message));
   refreshJobs().catch(() => {});
+  refreshLedgerJobs().catch(() => {});
 })();

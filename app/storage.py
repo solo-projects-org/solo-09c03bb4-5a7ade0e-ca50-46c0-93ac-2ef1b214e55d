@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from .grid import evaluate_grid
 from .redaction import clip_rect, compute_closure
 
 
@@ -30,6 +31,10 @@ class Page:
     words: List[Dict[str, Any]] = field(default_factory=list)
     # manual marker: {"id", "rect": {...}}
     rects: List[Dict[str, Any]] = field(default_factory=list)
+    # active grid table (格表): {"source_name", "cells": [cell, ...]} or None.
+    # Uploading a new grid replaces this whole object atomically after full
+    # validation; a rejected upload leaves the previous object untouched.
+    grid: Optional[Dict[str, Any]] = None
 
     def state(self) -> Dict[str, Any]:
         closure = compute_closure([r["rect"] for r in self.rects], self.words)
@@ -41,6 +46,9 @@ class Page:
             "manual_rects": self.rects,
             "covered_word_ids": sorted(closure["covered_word_ids"]),
             "effective_rects": closure["effective_rects"],
+            # Grid assignment / row coverage evaluation for the ledger UI.
+            "grid": evaluate_grid(self.grid, self.words) if self.grid else None,
+            "grid_source": self.grid.get("source_name") if self.grid else None,
         }
 
 
@@ -54,12 +62,16 @@ class ExportJob:
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
     finished_at: Optional[float] = None
+    # "pdf" = redacted searchable PDF; "ledger" = whole-book grid CSV.
+    kind: str = "pdf"
     # human-readable summary of the snapshot the job renders
     snapshot_summary: Optional[Dict[str, Any]] = None
 
     def state(self) -> Dict[str, Any]:
         return {
             "id": self.id,
+            "doc_id": self.doc_id,
+            "kind": self.kind,
             "status": self.status,
             "error": self.error,
             "file_name": self.file_name,
@@ -84,6 +96,8 @@ class Document:
 
     def snapshot(self) -> List[Dict[str, Any]]:
         """Deep copy of everything an export needs, taken under the lock."""
+        import copy
+
         snap: List[Dict[str, Any]] = []
         for page_no in self.page_numbers():
             page = self.pages[page_no]
@@ -104,6 +118,10 @@ class Document:
                     "manual_rects": [
                         {"id": r["id"], "rect": dict(r["rect"])} for r in page.rects
                     ],
+                    # The active grid table at snapshot time; ledger jobs and
+                    # the synchronous ledger CSV endpoint render from this
+                    # copy, so later grid swaps never leak into the file.
+                    "grid": copy.deepcopy(page.grid),
                 }
             )
         return snap
@@ -179,6 +197,28 @@ class Store:
                         return page.state()
         raise KeyError(f"rect {rect_id} does not exist")
 
+    # -- grid tables (格表) -------------------------------------------------
+    def set_grid(self, doc: Document, page_no: int, grid: Dict[str, Any]) -> Dict[str, Any]:
+        """Atomically replace one page's grid after it passed validation.
+
+        Other pages' grids are untouched: uploading a grid for another page
+        never recomputes or changes already processed pages.
+        """
+        with doc.lock:
+            page = doc.pages.get(page_no)
+            if page is None:
+                raise KeyError(f"page {page_no} does not exist")
+            page.grid = grid
+            return page.state()
+
+    def clear_grid(self, doc: Document, page_no: int) -> Dict[str, Any]:
+        with doc.lock:
+            page = doc.pages.get(page_no)
+            if page is None:
+                raise KeyError(f"page {page_no} does not exist")
+            page.grid = None
+            return page.state()
+
     # -- export jobs -------------------------------------------------------
     def add_job(self, doc: Document, job: ExportJob) -> None:
         with doc.lock:
@@ -191,16 +231,30 @@ class Store:
             raise KeyError(job_id)
         return job
 
-    def list_jobs(self, doc: Document) -> List[Dict[str, Any]]:
+    def list_jobs(self, doc: Document, kind: Optional[str] = None) -> List[Dict[str, Any]]:
         with doc.lock:
             jobs = list(doc.jobs.values())
+        if kind is not None:
+            jobs = [j for j in jobs if j.kind == kind]
         return [j.state() for j in sorted(jobs, key=lambda j: j.created_at, reverse=True)]
+
+    def get_job_of_kind(self, doc: Document, job_id: str, kind: str) -> ExportJob:
+        job = self.get_job(doc, job_id)
+        if job.kind != kind:
+            raise KeyError(job_id)
+        return job
 
     def export_pdf_path(self, doc_id: str, job_id: str) -> str:
         return os.path.join(self.export_dir(doc_id), f"{job_id}.pdf")
 
     def temp_pdf_path(self, doc_id: str, job_id: str) -> str:
         return os.path.join(self.export_dir(doc_id), f"{job_id}.pdf.tmp")
+
+    def ledger_csv_path(self, doc_id: str, job_id: str) -> str:
+        return os.path.join(self.export_dir(doc_id), f"{job_id}.csv")
+
+    def temp_ledger_csv_path(self, doc_id: str, job_id: str) -> str:
+        return os.path.join(self.export_dir(doc_id), f"{job_id}.csv.tmp")
 
     # -- directories -------------------------------------------------------
     def doc_dir(self, doc_id: str) -> str:

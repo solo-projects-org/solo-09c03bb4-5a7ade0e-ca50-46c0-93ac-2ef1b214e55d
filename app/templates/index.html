@@ -23,6 +23,31 @@
 </section>
 
 <section class="card">
+  <h1>随仓库附带的样例</h1>
+  <table>
+    <thead><tr><th>用途</th><th>上传的页图 / OCR</th><th>格表</th><th>说明</th></tr></thead>
+    <tbody>
+      <tr>
+        <td>遮盖与可检索 PDF</td>
+        <td><code>sample/page_1.png</code>、<code>page_2.png</code>、<code>ocr.csv</code></td>
+        <td>—</td>
+        <td>第 1 页 <code>CLASSIFIED/INTERNAL/EYES</code> 缝隙画框可体验闭包连带遮盖。</td>
+      </tr>
+      <tr>
+        <td>移交清册台账</td>
+        <td><code>sample/qingce/page_1.png</code>、<code>page_2.png</code>、<code>ocr.csv</code></td>
+        <td><code>grid_v1.csv</code>（换表前）、<code>grid_v2.csv</code>（换表后）、<code>grid_page2.csv</code></td>
+        <td>v1 含跨格词 <code>DISTRICT</code> 与 4–5 行合并格；v2 修正框缘后第 3 行恢复收录。
+          另有 <code>grid_bad_bounds.csv</code> / <code>grid_bad_conflict.csv</code> 演示退回。</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="hint">清册流程：先在上方表单上传 <code>sample/qingce/</code> 的两张 PNG 与 <code>ocr.csv</code>，
+  进入编辑页后在右侧「本页格表」上传 <code>grid_v1.csv</code> 核查并下载台账，再换传 <code>grid_v2.csv</code> 对比。
+  详见仓库 README「移交清册格表录入」与 <code>sample/qingce/README.md</code>。</p>
+</section>
+
+<section class="card">
   <h1>已有文档</h1>
   {% if documents %}
   <table>

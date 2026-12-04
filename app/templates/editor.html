@@ -15,6 +15,7 @@
     <div class="toolbar">
       <label class="check"><input type="checkbox" id="preview-solid"> 预览实际遮盖范围（涂黑效果）</label>
       <label class="check"><input type="checkbox" id="show-words" checked> 显示 OCR 字框</label>
+      <label class="check"><input type="checkbox" id="show-grid" checked> 显示格表框</label>
       <span class="hint" id="mode-hint">在页图上按住鼠标拖拽即可画遮盖框</span>
     </div>
 
@@ -22,14 +23,57 @@
       <img id="page-image" alt="页面图像" draggable="false">
       <div id="overlay" class="overlay"></div>
     </div>
+
+    <div id="grid-banner" class="grid-banner" hidden></div>
+
+    <div id="ledger-panel" class="ledger-panel" hidden>
+      <h2>格表核查 · 词框归属与覆盖行</h2>
+      <p class="hint">
+        每个 OCR 词只与<strong>一个</strong>格有正面积重叠时归入该格，格内按 OCR 原顺序拼接；
+        与不止一格正面积重叠的词为<span class="cross-text">跨格词</span>，暂不归格，
+        其波及的行不进入整册 CSV。
+      </p>
+      <div id="cross-word-list" class="cross-word-list"></div>
+      <div class="table-scroll">
+        <table id="ledger-rows-table">
+          <thead id="ledger-rows-head"></thead>
+          <tbody id="ledger-rows-body"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <aside class="editor-side card">
+    <h2>本页格表（台账录入）</h2>
+    <p class="hint">
+      选择当前页后上传格表 CSV：每行一个格，含<strong>列名、起始行号、结束行号、像素框</strong>
+      （<code>column,row_start,row_end,x0,y0,x1,y1</code>，也支持中文表头与
+      <code>x,y,width,height</code>）。合并格起止行不同，其值填入覆盖的每一行。
+    </p>
+    <form id="grid-form" class="grid-form">
+      <input type="file" id="grid-file" name="grid_csv" accept=".csv,text/csv" required>
+      <button id="grid-upload-btn" type="submit">上传 / 换表</button>
+    </form>
+    <div id="grid-status" class="grid-status"></div>
+    <p class="form-error" id="grid-error"></p>
+    <div id="grid-summary" class="grid-summary"></div>
+    <button id="grid-clear-btn" type="button" class="button small ghost" hidden>清除本页格表</button>
+
     <h2>本页标记</h2>
     <p class="hint">手动框可删除；自动扩展的整词框随规则联动，删除后按剩余标记重算。</p>
     <div id="rect-list" class="rect-list"></div>
 
-    <h2>导出 PDF</h2>
+    <h2>整册台账 CSV</h2>
+    <p class="hint">
+      汇总<strong>所有已传格表的页</strong>，只收已划格且不受跨格词影响的行，
+      保留原页号 <code>page</code> 与行号 <code>row</code>。任务在后台按发起瞬间各页格表出数，
+      下载期间照常换表不影响本文件。
+    </p>
+    <button id="ledger-export-btn" type="button">生成并下载整册台账 CSV</button>
+    <a id="ledger-direct-link" class="button small ghost" href="#" target="_blank" rel="noopener">直接打开当前台账 CSV（同步）</a>
+    <div id="ledger-job-list" class="job-list"></div>
+
+    <h2>导出可检索 PDF</h2>
     <p class="hint">导出在后台进行，期间可继续编辑；每份 PDF 固定使用导出开始那一刻的标记快照。</p>
     <button id="export-btn" type="button">开始导出可检索 PDF</button>
     <div id="job-list" class="job-list"></div>
@@ -40,6 +84,9 @@
 <script>
 window.DOC_ID = {{ doc.id | tojson }};
 window.INITIAL_PAGES = {{ page_numbers | tojson }};
+window.INITIAL_PAGE = {{ initial_page | tojson }};
+window.GRID_ERROR = {{ grid_error | tojson }};
+window.GRID_OK = {{ grid_ok | tojson }};
 </script>
 <script src="{{ url_for('static', filename='editor.js') }}"></script>
 {% endblock %}
